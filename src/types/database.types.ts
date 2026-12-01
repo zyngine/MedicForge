@@ -5332,6 +5332,39 @@ export type Database = {
           },
         ]
       }
+      deleted_submissions: {
+        Row: {
+          assignment_id: string
+          deleted_at: string
+          deleted_by: string | null
+          id: string
+          student_id: string
+          submission: Json
+          submission_id: string
+          tenant_id: string
+        }
+        Insert: {
+          assignment_id: string
+          deleted_at?: string
+          deleted_by?: string | null
+          id?: string
+          student_id: string
+          submission: Json
+          submission_id: string
+          tenant_id: string
+        }
+        Update: {
+          assignment_id?: string
+          deleted_at?: string
+          deleted_by?: string | null
+          id?: string
+          student_id?: string
+          submission?: Json
+          submission_id?: string
+          tenant_id?: string
+        }
+        Relationships: []
+      }
       direct_messages: {
         Row: {
           content: string
@@ -10587,6 +10620,10 @@ export type Database = {
         Args: { p_tenant_id: string }
         Returns: number
       }
+      can_student_submit: {
+        Args: { p_assignment_id: string; p_student_id: string }
+        Returns: boolean
+      }
       cancel_clinical_booking: {
         Args: {
           p_booking_id: string
@@ -10689,6 +10726,10 @@ export type Database = {
       }
       generate_check_in_code: { Args: never; Returns: string }
       generate_invite_code: { Args: never; Returns: string }
+      generate_sessions_all_tenants: {
+        Args: { p_days?: number }
+        Returns: number
+      }
       get_accreditation_compliance_summary: {
         Args: { p_tenant_id: string }
         Returns: {
@@ -11003,6 +11044,14 @@ export type Database = {
       }
       is_medical_director: { Args: { tenant_uuid: string }; Returns: boolean }
       is_platform_admin: { Args: never; Returns: boolean }
+      open_due_sessions_all_tenants: {
+        Args: { p_lead_minutes?: number }
+        Returns: number
+      }
+      open_due_sessions_for_tenant: {
+        Args: { p_lead_minutes?: number; p_tenant_id: string }
+        Returns: number
+      }
       qr_check_in: {
         Args: { p_code: string; p_student_id: string; p_tenant_id: string }
         Returns: Json

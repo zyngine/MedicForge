@@ -40,9 +40,11 @@ import {
   ChevronDown,
   ChevronUp,
   User,
+  Trash2,
 } from "lucide-react";
 import { useQuizResults, QuestionAnalytics, StudentAnswer } from "@/lib/hooks/use-quiz-results";
 import { cn } from "@/lib/utils";
+import { createClient } from "@/lib/supabase/client";
 
 // --- Types ---
 
@@ -561,6 +563,12 @@ export default function QuizResultsPage() {
   const [expandedQuestions, setExpandedQuestions] = React.useState<Set<string>>(new Set());
   const [showRecalculateModal, setShowRecalculateModal] = React.useState(false);
   const [selectedStudentId, setSelectedStudentId] = React.useState<string | null>(null);
+  // Removing an attempt is the fix for a student having taken the wrong quiz,
+  // so the instructor needs to see whose attempt and what score before it goes.
+  const [attemptToDelete, setAttemptToDelete] =
+    React.useState<{ submissionId: string; studentName: string } | null>(null);
+  const [isDeletingAttempt, setIsDeletingAttempt] = React.useState(false);
+  const [deleteAttemptError, setDeleteAttemptError] = React.useState<string | null>(null);
 
   // Build per-student records from analytics data
   const studentRecords = React.useMemo<StudentRecord[]>(() => {
@@ -618,6 +626,39 @@ export default function QuizResultsPage() {
   const handleRecalculate = async () => {
     await recalculateScores();
     setShowRecalculateModal(false);
+  };
+
+  /**
+   * Delete a student's attempt.
+   *
+   * This frees the attempt so the student can sit the quiz properly, which is
+   * the whole reason it exists: before this, an attempt taken by mistake was
+   * permanent and there was no delete policy on submissions at all.
+   *
+   * A trigger copies the row into deleted_submissions first, so a delete made
+   * in error can be restored. Deleting is allowed only for staff in the owning
+   * tenant, enforced by RLS rather than by this button being hidden.
+   */
+  const handleDeleteAttempt = async () => {
+    if (!attemptToDelete) return;
+    setIsDeletingAttempt(true);
+    setDeleteAttemptError(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from("submissions")
+        .delete()
+        .eq("id", attemptToDelete.submissionId);
+      if (error) throw error;
+      setAttemptToDelete(null);
+      await refetch();
+    } catch (err) {
+      setDeleteAttemptError(
+        err instanceof Error ? err.message : "Could not delete the attempt."
+      );
+    } finally {
+      setIsDeletingAttempt(false);
+    }
   };
 
   const renderQuestionList = (items: QuestionAnalytics[]) =>
@@ -828,6 +869,19 @@ export default function QuizResultsPage() {
                         >
                           View Attempt
                         </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Delete ${student.studentName}'s attempt`}
+                          onClick={() =>
+                            setAttemptToDelete({
+                              submissionId: student.submissionId,
+                              studentName: student.studentName,
+                            })
+                          }
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
                       </div>
                     );
                   })}
@@ -883,6 +937,65 @@ export default function QuizResultsPage() {
                 <>
                   <Calculator className="h-4 w-4 mr-2" />
                   Recalculate Scores
+                </>
+              )}
+            </Button>
+          </ModalFooter>
+        </div>
+      </Modal>
+
+      {/* Delete Attempt Modal */}
+      <Modal
+        isOpen={attemptToDelete !== null}
+        onClose={() => {
+          setAttemptToDelete(null);
+          setDeleteAttemptError(null);
+        }}
+        title="Delete this attempt?"
+      >
+        <div className="space-y-4">
+          <Alert variant="warning">
+            <AlertTriangle className="h-4 w-4" />
+            <span>
+              This removes {attemptToDelete?.studentName}&apos;s attempt and the score
+              that came with it. Their grade for this assignment goes back to
+              ungraded, and the attempt is freed so they can take it again.
+            </span>
+          </Alert>
+
+          <p className="text-sm text-muted-foreground">
+            Use this when a student took the wrong quiz, or sat one before it was
+            meant to open. A copy of the attempt is kept, so this can be undone if
+            it turns out to have been the wrong call.
+          </p>
+
+          {deleteAttemptError && (
+            <Alert variant="error">
+              <XCircle className="h-4 w-4" />
+              <span>{deleteAttemptError}</span>
+            </Alert>
+          )}
+
+          <ModalFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setAttemptToDelete(null);
+                setDeleteAttemptError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button onClick={handleDeleteAttempt} disabled={isDeletingAttempt}>
+              {isDeletingAttempt ? (
+                <>
+                  <Spinner size="sm" className="mr-2" />
+                  Deleting...
+                </>
+              ) : (
+                <>
+                  <Trash2 className="h-4 w-4 mr-2" />
+                  Delete Attempt
                 </>
               )}
             </Button>

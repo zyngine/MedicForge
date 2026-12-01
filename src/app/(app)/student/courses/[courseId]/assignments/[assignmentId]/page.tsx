@@ -37,6 +37,10 @@ import {
   Paperclip,
   Clock,
 } from "lucide-react";
+import {
+  attemptAvailability,
+  attemptRefusalMessage,
+} from "@/lib/assignment-availability";
 
 interface Question {
   id: string;
@@ -62,6 +66,10 @@ interface Assignment {
   time_limit_minutes: number | null;
   attempts_allowed: number | null;
   due_date: string | null;
+  // Both already came back from the select("*") below; they were absent from
+  // this interface, which is why the page could not gate on the window.
+  available_from: string | null;
+  is_published: boolean | null;
 }
 
 interface Submission {
@@ -477,6 +485,28 @@ export default function AssignmentPage() {
     return <div>Assignment not found</div>;
   }
 
+  // The real gate is the submissions INSERT policy in the database; this mirrors
+  // it so the student gets a date instead of a row-level-security error, and so
+  // no screen offers a Start or Try Again the server is going to refuse. Keep in
+  // step with can_student_submit() in SQL.
+  const availability = attemptAvailability({
+    isPublished: assignment.is_published,
+    availableFrom: assignment.available_from,
+    dueDate: assignment.due_date,
+    attemptsAllowed: assignment.attempts_allowed,
+    attemptsUsed: previousSubmissions.length,
+  });
+  const canAttempt = availability.allowed;
+  const refusal = attemptRefusalMessage(availability, (d) =>
+    d.toLocaleString(undefined, {
+      weekday: "long",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    })
+  );
+
   // Show written assignment submission success
   if (writtenSubmitted) {
     return (
@@ -660,7 +690,7 @@ export default function AssignmentPage() {
                     Review Answers
                   </Button>
                 )}
-              {previousSubmissions.length < (assignment.attempts_allowed || 1) && (
+              {canAttempt && (
                 <Button onClick={() => {
                   setSubmissionResult(null);
                   setAnswers({});
@@ -959,7 +989,6 @@ export default function AssignmentPage() {
   }
 
   // Pre-assignment screen (for all types)
-  const canAttempt = previousSubmissions.length < (assignment.attempts_allowed ?? 1);
   // Defaults to on, matching the instructor edit form's own default.
   const showCorrectAnswers =
     ((assignment.settings as { show_correct_answers?: boolean } | null)
@@ -1084,9 +1113,7 @@ export default function AssignmentPage() {
               }
             </Button>
           ) : (
-            <Alert>
-              You have used all available attempts for this assignment.
-            </Alert>
+            <Alert>{refusal}</Alert>
           )}
         </CardContent>
       </Card>
