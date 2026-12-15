@@ -22,7 +22,6 @@ import { formatScorePercentage } from "@/lib/grading";
 import {
   gradeQuizAnswers,
   safeParseAnswer,
-  shortAnswerMatches,
   toPercentage,
 } from "@/lib/quiz-grading";
 import {
@@ -41,6 +40,7 @@ import {
   attemptAvailability,
   attemptRefusalMessage,
 } from "@/lib/assignment-availability";
+import { questionOutcome, parseManualGrades } from "@/lib/question-outcome";
 
 interface Question {
   id: string;
@@ -52,6 +52,8 @@ interface Question {
   // Only fetched once the quiz is over — see loadReview.
   correct_answer?: unknown;
   explanation?: string | null;
+  /** Questions the instructor struck from the test. Only fetched for review. */
+  is_excluded?: boolean | null;
 }
 
 interface Assignment {
@@ -76,6 +78,9 @@ interface Submission {
   id: string;
   attempt_number: number | null;
   status: string | null;
+  // The instructor's manual marks on short answers live here, under
+  // question_grades. Already returned by the select("*") below.
+  feedback?: unknown;
   raw_score: number | null;
   final_score: number | null;
   submitted_at: string | null;
@@ -211,7 +216,7 @@ export default function AssignmentPage() {
 
     const { data: questionRows, error } = await supabase
       .from("quiz_questions")
-      .select("id, question_text, question_type, options, points, order_index, correct_answer, explanation")
+      .select("id, question_text, question_type, options, points, order_index, correct_answer, explanation, is_excluded")
       .eq("assignment_id", assignmentId)
       .order("order_index");
 
@@ -561,13 +566,18 @@ export default function AssignmentPage() {
               ? safeParseAnswer(question.correct_answer)
               : question.correct_answer;
 
-          const isShortAnswer = question.question_type === "short_answer";
-          // A short answer the grader could not settle is with the instructor,
-          // so calling it wrong here would contradict the score.
-          const pending = isShortAnswer && !shortAnswerMatches(given, expected);
-          const correct = isShortAnswer
-            ? shortAnswerMatches(given, expected)
-            : given !== undefined && given === expected;
+          // Previously this decided correctness on its own and never looked at
+          // the instructor's marks, so a short answer that had been graded by
+          // hand still read "Awaiting instructor" to the student for good.
+          const outcome = questionOutcome({
+            questionId: question.id,
+            questionType: question.question_type,
+            correctAnswer: question.correct_answer,
+            points: question.points,
+            isExcluded: question.is_excluded,
+            studentAnswer: given,
+            manualGrades: parseManualGrades(submission.feedback),
+          });
 
           const label = (value: unknown) =>
             typeof value === "number" ? question.options?.[value] ?? `Option ${value + 1}` : String(value ?? "");
@@ -579,10 +589,18 @@ export default function AssignmentPage() {
                   <CardTitle className="text-base">
                     {index + 1}. {question.question_text}
                   </CardTitle>
-                  {pending ? (
+                  {outcome.status === "excluded" ? (
+                    <Badge variant="secondary" className="shrink-0">
+                      Not counted
+                    </Badge>
+                  ) : outcome.status === "pending" ? (
                     <Badge variant="secondary" className="shrink-0">Awaiting instructor</Badge>
-                  ) : correct ? (
+                  ) : outcome.status === "correct" ? (
                     <Badge variant="success" className="shrink-0">Correct</Badge>
+                  ) : outcome.status === "partial" ? (
+                    <Badge variant="warning" className="shrink-0">
+                      Partial credit &mdash; {outcome.pointsAwarded} of {outcome.maxPoints}
+                    </Badge>
                   ) : (
                     <Badge variant="warning" className="shrink-0">Incorrect</Badge>
                   )}
@@ -600,7 +618,7 @@ export default function AssignmentPage() {
                   </p>
                 </div>
 
-                {!correct && !pending && (
+                {(outcome.status === "incorrect" || outcome.status === "partial") && (
                   <div>
                     <p className="text-sm text-muted-foreground mb-1">Correct answer</p>
                     <p className="text-sm p-3 rounded-md bg-success/5 border border-success/20 whitespace-pre-wrap">
