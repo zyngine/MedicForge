@@ -2,6 +2,11 @@
 
 import * as React from "react";
 import { createClient } from "@/lib/supabase/client";
+import {
+  questionOutcome,
+  parseManualGrades,
+  extractAnswers,
+} from "@/lib/question-outcome";
 import { useUser } from "./use-user";
 import { toast } from "sonner";
 
@@ -95,6 +100,7 @@ export function useQuizResults(assignmentId: string) {
           submitted_at,
           raw_score,
           final_score,
+          feedback,
           student:users!submissions_student_id_fkey(id, full_name)
         `)
         .eq("assignment_id", assignmentId)
@@ -136,17 +142,21 @@ export function useQuizResults(assignmentId: string) {
           const answers = content.answers || {};
           const studentAnswer = answers[question.id];
 
-          // Parse correct answer for comparison
-          let correctAnswer = question.correct_answer;
-          if (typeof correctAnswer === "string") {
-            try {
-              correctAnswer = JSON.parse(correctAnswer);
-            } catch {
-              // Keep as string
-            }
-          }
+          // Deliberately NOT passing isExcluded here. These are the per-question
+          // stats on the question's own card, and an instructor looking at a
+          // question they excluded still wants to see how the class answered it.
+          // Exclusion is applied where it belongs: to each student's totals, and
+          // to the recalculate pass.
+          const outcome = questionOutcome({
+            questionId: question.id,
+            questionType: question.question_type,
+            correctAnswer: question.correct_answer,
+            points: question.points,
+            studentAnswer,
+            manualGrades: parseManualGrades(submission.feedback),
+          });
 
-          const isCorrect = studentAnswer === correctAnswer;
+          const isCorrect = outcome.isCorrect;
           if (isCorrect) correctCount++;
 
           // Track answer distribution
@@ -317,10 +327,13 @@ export function useQuizResults(assignmentId: string) {
         return 0;
       }
 
-      // Fetch all submissions
+      // Fetch all submissions. feedback carries the instructor's manual marks on
+      // short answers; regrading without it used to silently zero every answer a
+      // human had already marked, because the old comparison was a bare ===
+      // against the expected text.
       const { data: submissions, error: fetchError } = await supabase
         .from("submissions")
-        .select("id, content")
+        .select("id, content, feedback")
         .eq("assignment_id", assignmentId)
         .in("status", ["submitted", "graded"]);
 
@@ -331,29 +344,22 @@ export function useQuizResults(assignmentId: string) {
       for (const submission of submissions || []) {
         if (!submission.content) continue;
 
-        const content = typeof submission.content === "string"
-          ? JSON.parse(submission.content)
-          : submission.content;
+        const answers = extractAnswers(submission.content);
+        const manualGrades = parseManualGrades(submission.feedback);
 
-        const answers = content.answers || {};
-
-        // Calculate new score based only on active questions
+        // Score over the active questions only, using the same rules as every
+        // other screen: the instructor's mark wins, then an exact short-answer
+        // match, then the plain comparison.
         let newScore = 0;
         for (const question of activeQuestions) {
-          const studentAnswer = answers[question.id];
-          let correctAnswer = question.correct_answer;
-
-          if (typeof correctAnswer === "string") {
-            try {
-              correctAnswer = JSON.parse(correctAnswer);
-            } catch {
-              // Keep as string
-            }
-          }
-
-          if (studentAnswer === correctAnswer) {
-            newScore += question.points;
-          }
+          newScore += questionOutcome({
+            questionId: question.id,
+            questionType: question.question_type,
+            correctAnswer: question.correct_answer,
+            points: question.points,
+            studentAnswer: answers[question.id],
+            manualGrades,
+          }).pointsAwarded;
         }
 
         // Update the submission
@@ -369,6 +375,21 @@ export function useQuizResults(assignmentId: string) {
           updatedCount++;
         }
       }
+
+      // The denominator has to move with the numerator. final_score is points,
+      // and every reader (the student grade list, the gradebook, the v1 API)
+      // divides it by assignments.points_possible. Leaving that at the full
+      // total while scoring over the active questions is what made an excluded
+      // question show as an adjusted score to the instructor, who divides by the
+      // active total, and as an unchanged one to the student, who does not.
+      // The confirmation dialog already told the instructor this number would
+      // change; it just never did.
+      const { error: pointsError } = await supabase
+        .from("assignments")
+        .update({ points_possible: totalPoints })
+        .eq("id", assignmentId);
+
+      if (pointsError) throw pointsError;
 
       toast.success(`Recalculated scores for ${updatedCount} submissions`);
       await fetchResults();

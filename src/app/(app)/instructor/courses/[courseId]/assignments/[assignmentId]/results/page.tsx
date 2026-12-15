@@ -575,6 +575,11 @@ export default function QuizResultsPage() {
     const map = new Map<string, StudentRecord>();
 
     for (const a of analytics) {
+      // An excluded question is off the test, so it must not appear in anyone's
+      // correct-out-of total. Without this the Students tab still counted every
+      // excluded question, which is why excluding one appeared to do nothing.
+      if (a.question.is_excluded) continue;
+
       for (const sa of a.studentAnswers) {
         if (!map.has(sa.studentId)) {
           map.set(sa.studentId, {
